@@ -95,7 +95,7 @@ def image_error(output_dict,firmware_data,error_folder):
         image_data = firmware_data[image_start:image_end]
         mask = 0b00000010 # create a mask with a 1 bit at position 7
         corrupted_data = bytes([image_data[0] ^ mask] + list(image_data[1:])) # flip the bit using bitwise XOR and create a new byte string
-        file_name_path = error_folder+"/unpack/"+file_name
+        file_name_path = unpack.safe_file_path(error_folder+"/unpack", file_name)
         #write back the corrupted data to image bin file
         with open(file_name_path,'wb') as f:
                 f.write(corrupted_data)

@@ -273,6 +273,32 @@ def search(firmware_data, input_json_data, output_dict, offset):
                 info = output_dict
     return offset
 
+def safe_file_path(folder, file_name):
+    """
+    This function returns the path of a component image file inside the folder. The file name is built from untrusted
+    bundle fields (ComponentIdentifier, ComponentVersionString), so it must not be able to escape the folder or name a
+    Windows device.
+        Parameters:
+            folder: folder in which the file must be located
+            file_name: file name derived from the bundle fields
+    """
+    # Keep only the last path component, treating both '/' and '\' as separators on every platform
+    safe_name = os.path.basename(file_name.replace("\\", "/"))
+    if safe_name in ("", ".", ".."):
+        raise ValueError(f"Invalid component image file name: {file_name!r}")
+    # Reject Windows device names such as CON, NUL, COM1 or LPT1, also with an extension or stream ("COM1.bin",
+    # "NUL:x"): Windows may write to the device or create an undeletable file. Done before resolve(), which opens it.
+    base_name = safe_name.split(".")[0].split(":")[0].rstrip(" ").upper()
+    is_port = len(base_name) == 4 and base_name[:3] in ("COM", "LPT") and base_name[3].isdigit()
+    if is_port or base_name in ("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"):
+        raise ValueError(f"Component image file name {file_name!r} is a reserved Windows device name")
+    # Defense in depth: the resolved path must still be directly inside the folder (catches drive/absolute paths)
+    folder = Path(folder).resolve()
+    file_path = (folder / safe_name).resolve()
+    if file_path.parent != folder:
+        raise ValueError(f"Component image file name {file_name!r} resolves outside of {folder}")
+    return file_path
+
 def image_extraction(firmware_data,image_json,folder, dump_header):
     """
     This function extracts the images from the firmware package and creates bin files using identifier and version as the file name
@@ -294,8 +320,8 @@ def image_extraction(firmware_data,image_json,folder, dump_header):
         image_end = image_start+image_json['ComponentImageInformation'][i]['ComponentSize']
         image_data = firmware_data[image_start:image_end]
         payload_data+=image_data
-        file_name_path = folder/file_name
         if not dump_header:
+            file_name_path = safe_file_path(folder, file_name)
             with open(file_name_path,'wb') as f:
                 f.write(image_data)
     #extracting the sign key and creating a bin file for it

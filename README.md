@@ -55,7 +55,7 @@ And then use the pldm.exe under dist/pldm folder to use the tool in the below wa
 	python invoker/pldm.py -F workspace\<name of bundle file>.fwpkg -N unpack
 	```
 	If the package is PLDM compliant, this will create an "unpack" folder within the workspace folder and generate  
-		i) component image files (as <ComponentIdentifier>_<ComponentVersionString>_image_<count>.bin)
+		i) component image files (as <ComponentIdentifier>_<ComponentVersionString>_image_<count>.bin; if this name contains path separators, only its last path component is used so that the file always stays inside the "unpack" folder, and the unpack fails if that component is a Windows device name such as COM1 or NUL)
 		ii) header.json file (PLDM Header file)
 
 2. To repack a firmware bundle

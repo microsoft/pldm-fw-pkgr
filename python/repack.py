@@ -10,8 +10,12 @@ import argparse
 from pathlib import Path
 import os
 import re
+import sys
 import zlib
 from functools import reduce
+# Append the parent directory to the Python path so that unpack.py can be imported when run as a script
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from python.unpack import safe_file_path
 
 info = {}
 output_dict = {}
@@ -285,9 +289,9 @@ def image_gluing(firmware_data,image_output_data,folder,file_path):
             firmware_data+=bytes_obj 
         # ///////////////////////////////////////////
 
-        # adding image data to firmware data
+        # adding image data to firmware data, read from the same sanitized path that unpack wrote it to
         file = file_name+'.bin'
-        image_file_path = os.path.join(file_path,file)
+        image_file_path = safe_file_path(file_path,file)
         with open(image_file_path, 'rb') as image_file: #open image bin file
             image_data = image_file.read()
         firmware_data = firmware_data[:image_start]+image_data+firmware_data[image_start:]# add image data to firmware_data
