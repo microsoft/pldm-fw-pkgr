@@ -3,7 +3,7 @@
 
 import json
 import struct
-from datetime import datetime
+from datetime import datetime, timedelta
 import binascii
 import operator
 import argparse
@@ -15,7 +15,7 @@ import zlib
 from functools import reduce
 # Append the parent directory to the Python path so that unpack.py can be imported when run as a script
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from python.unpack import safe_file_path
+from python.unpack import safe_file_path, exit_if_empty
 
 info = {}
 output_dict = {}
@@ -53,6 +53,35 @@ def encode_timestamp(value):
 
     return packed
 
+def encode_timestamp_unix_us(value, data_length):
+    """
+    This function is used to encode a Unix microsecond timestamp. The timestamp is formatted as an 8-byte little-endian
+    unsigned count of microseconds since the Unix epoch (1970-01-01T00:00:00Z). It is the inverse of
+    decode_timestamp_unix_us in unpack.py.
+        Parameters:
+            value: ISO 8601 UTC timestamp as written by unpack, e.g. 2026-09-30T08:52:22.8146770Z
+            data_length: length of field extracted from spec folder
+    """
+    if data_length != 8:
+        raise ValueError("Unix microsecond timestamp must be exactly 8 bytes")
+
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,7}))?Z", value.strip())
+    if not match:
+        raise ValueError(f"Unix microsecond timestamp {value!r} format invalid. Expected format: 'YYYY-MM-DDTHH:MM:SS.fffffffZ'")
+
+    datetime_part, fraction = match.groups()
+    # Unpack writes 7 fractional digits (100 ns ticks), but only whole microseconds can be encoded
+    ticks = int((fraction or "").ljust(7, "0"))
+    if ticks % 10:
+        raise ValueError(f"Unix microsecond timestamp {value!r} has sub-microsecond precision")
+
+    dt = datetime.strptime(datetime_part, "%Y-%m-%dT%H:%M:%S")
+    microseconds = (dt - datetime(1970, 1, 1)) // timedelta(microseconds=1) + ticks // 10
+    if microseconds < 0:
+        raise ValueError(f"Unix microsecond timestamp {value!r} is before the Unix epoch")
+
+    return microseconds.to_bytes(8, 'little')
+
 def encode_data(value,data_type,data_length):
     """
     This function encodes the data to hex or int and then convert it into bytes object
@@ -81,6 +110,8 @@ def encode_data(value,data_type,data_length):
             return data
         elif data_type == "timestamp":
             return encode_timestamp(value)
+        elif data_type == "timestamp_unix_us":
+            return encode_timestamp_unix_us(value, data_length)
         elif data_type == "ASCII":
             hex_string = binascii.hexlify(value.encode()).decode() 
             return bytes.fromhex(hex_string)
@@ -292,6 +323,10 @@ def image_gluing(firmware_data,image_output_data,folder,file_path):
         # adding image data to firmware data, read from the same sanitized path that unpack wrote it to
         file = file_name+'.bin'
         image_file_path = safe_file_path(file_path,file)
+        # only a component whose ComponentSize is 0 may have an empty image file
+        component_size = image_output_data['ComponentImageInformation'][i]['ComponentSize']
+        if component_size:
+            exit_if_empty(image_file_path, "component image file", f"Its ComponentSize in header.json is {component_size} bytes.")
         with open(image_file_path, 'rb') as image_file: #open image bin file
             image_data = image_file.read()
         firmware_data = firmware_data[:image_start]+image_data+firmware_data[image_start:]# add image data to firmware_data
@@ -320,6 +355,7 @@ def main(file_path, output, spec_path):
 
     # Creating a case for updates header checksum-pack folder
     header_file_path = Path(os.path.join(file_path,"header.json"))
+    exit_if_empty(header_file_path, "header file", "Restore header.json, e.g. by unpacking the firmware package again.")
 
     with open(header_file_path,"r") as f:
         output_dict = json.load(f)

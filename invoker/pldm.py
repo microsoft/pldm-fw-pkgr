@@ -67,7 +67,7 @@ if __name__ == '__main__':
 #handling error files
 if(error_file):
     output_parent_folder = str(folder)+"_error_"+str(error_file)
-    error_injection.main(file_path,error_file)
+    error_injection.main(file_path,error_file,spec_path)
     output_folder = output_parent_folder
     print("\nError Injected successfully.")
     output_path = os.path.abspath(output_folder)
@@ -114,9 +114,9 @@ elif not (program_name) and not (error_file) and not (dump_header):
     output_path = os.path.abspath(output_folder)
     print(f"Unpacked files are available here: {output_path}")
     
-    #repack
+    #repack the unpack folder created above
     output_folder = output_parent_folder +"/repack/repacked_data.fwpkg"
-    repack.main(file_path, output_dir, spec_path)
+    repack.main(os.path.join(output_parent_folder, "unpack"), output_dir, spec_path)
     print("\nRepack was successful.")
     output_path = os.path.abspath(output_folder)
     print(f"Repacked file is available at: {output_path}")

@@ -1,5 +1,5 @@
 import json 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import binascii
 import operator
 import sys
@@ -41,6 +41,8 @@ def parse_field(data, data_type):
             return data.decode()
         elif data_type == 'timestamp':
             return decode_timestamp(data)
+        elif data_type == 'timestamp_unix_us':
+            return decode_timestamp_unix_us(data)
         elif data_type == 'ASCII':
             data = data.hex()
             bytes_obj = binascii.unhexlify(data)
@@ -81,6 +83,25 @@ def decode_timestamp(data):
     
     resolution_str = f"0x{utc_time_resolution:02x}"
     return dt.strftime("%Y-%m-%d %H:%M:%S:%f") + f" {sign}{utc_offset_str} ({resolution_str})"
+
+def decode_timestamp_unix_us(data):
+    """
+    This function is used to decode a Unix microsecond timestamp. The timestamp is formatted as an 8-byte little-endian
+    unsigned count of microseconds since the Unix epoch (1970-01-01T00:00:00Z) and is decoded into an ISO 8601 UTC string.
+        Parameters:
+            data: Extracted firmware data for the timestamp field
+    """
+    if len(data) != 8:
+        raise ValueError("Unix microsecond timestamp must be exactly 8 bytes")
+
+    microseconds = int.from_bytes(data, 'little')
+    try:
+        dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=microseconds)
+    except OverflowError:
+        raise ValueError(f"Unix microsecond timestamp {microseconds} is out of range") from None
+
+    # 7 fractional digits (100 ns ticks), e.g. 2026-09-30T08:52:22.8146770Z, to match CPER tooling output
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond * 10:07d}Z"
 
 def process(firmware_data, output_dict, field_name, data_length, data_type, offset):
     """
@@ -299,6 +320,18 @@ def safe_file_path(folder, file_name):
         raise ValueError(f"Component image file name {file_name!r} resolves outside of {folder}")
     return file_path
 
+def exit_if_empty(file_path, description, hint):
+    """
+    This function stops the tool with a clear error message if the file is empty (0 KB), instead of failing later with an
+    unclear error or packing a broken bundle.
+        Parameters:
+            file_path: path of the file to check
+            description: name of the file for the error message, e.g. "firmware package file"
+            hint: what the user can do about it
+    """
+    if os.path.isfile(file_path) and os.path.getsize(file_path) == 0:
+        sys.exit(f"Error: The {description} {os.path.abspath(file_path)} is empty (0 KB). {hint}")
+
 def image_extraction(firmware_data,image_json,folder, dump_header):
     """
     This function extracts the images from the firmware package and creates bin files using identifier and version as the file name
@@ -335,6 +368,8 @@ def image_extraction(firmware_data,image_json,folder, dump_header):
     return payload_data
         
 def main(file_path,output,spec_path, dump_header):
+    # checked before any output folder is created or backed up
+    exit_if_empty(file_path, "firmware package file", "Provide a valid PLDM firmware package.")
     file = Path(file_path)
     #name of main folder
     output_folder = (file.parent)
