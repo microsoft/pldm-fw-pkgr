@@ -54,24 +54,24 @@ def descriptor_error(output_dict):
 
 def UUID_error(output_dict):
     """
-    This function injects error to the descriptor data of descriptor UUID of 4th record
+    This function injects error to the descriptor data of a randomly picked UUID descriptor (initial or additional) of
+    the firmware device records
     Parameter:
         output_dict: ouptut dictionary having all the values
     """
-    target_record = random.randint(0,len(output_dict["FirmwareDeviceIdentificationArea"]["FirmwareDeviceIDRecords"])-1)
-    index = 0
-    for element in output_dict["FirmwareDeviceIdentificationArea"]["FirmwareDeviceIDRecords"][target_record]["RecordDescriptors"]:
-        if 'AdditionalDescriptorType' in element and element['AdditionalDescriptorType']=='UUID':
-            target_desc = index
-        index = index + 1
-    data = output_dict["FirmwareDeviceIdentificationArea"]["FirmwareDeviceIDRecords"][target_record]["RecordDescriptors"][target_desc]["AdditionalDescriptorIdentifierData"]
-    print(data)
-    #data = bytearray(data,"utf-8")
-    #corrupted_data = corrupt_binary_data(data, [2, 4, 4])#function for corruption data
-    corrupted_data = corrupt_binary_data(data)#function for corruption data
-    #corrupted_data_hex = corrupted_data.decode("utf-8")
-    output_dict["FirmwareDeviceIdentificationArea"]["FirmwareDeviceIDRecords"][target_record]["RecordDescriptors"][1]["AdditionalDescriptorIdentifierData"] = corrupted_data
-    #### Data is corruptes inside output dictionary
+    uuid_descriptors = []
+    for record in output_dict["FirmwareDeviceIdentificationArea"].get("FirmwareDeviceIDRecords", []):
+        for descriptor in record["RecordDescriptors"]:
+            if descriptor.get("InitialDescriptorType") == "UUID":
+                uuid_descriptors.append((descriptor, "InitialDescriptorData"))
+            elif descriptor.get("AdditionalDescriptorType") == "UUID":
+                uuid_descriptors.append((descriptor, "AdditionalDescriptorIdentifierData"))
+    if not uuid_descriptors:
+        sys.exit("Error: The firmware package has no UUID descriptor to inject an error into. Pick another error type with -E.")
+    descriptor, data_field = random.choice(uuid_descriptors)
+    print(descriptor[data_field])
+    # the descriptor is part of output_dict, so this corrupts the data inside the output dictionary
+    descriptor[data_field] = corrupt_binary_data(descriptor[data_field])
 
 
 def image_error(output_dict,firmware_data,error_folder):
@@ -87,7 +87,8 @@ def image_error(output_dict,firmware_data,error_folder):
     for image_information_index in range(0,len(output_dict["ComponentImageInformationArea"]['ComponentImageInformation'])):
         file_name_version = output_dict["ComponentImageInformationArea"]['ComponentImageInformation'][image_information_index]['ComponentVersionString']
         file_name_identifier = output_dict["ComponentImageInformationArea"]['ComponentImageInformation'][image_information_index]['ComponentIdentifier']
-        file_name = file_name_identifier+"_"+file_name_version + "_image.bin"
+        # same file name that unpack writes and repack reads, so the corrupted image ends up in the repacked package
+        file_name = file_name_identifier+"_"+file_name_version + "_image_" + str(image_information_index) + ".bin"
         image_start = output_dict["ComponentImageInformationArea"]['ComponentImageInformation'][image_information_index]['ComponentLocationOffset']
         image_end = image_start+output_dict["ComponentImageInformationArea"]['ComponentImageInformation'][image_information_index]['ComponentSize']
         image_information_index = image_information_index+1
@@ -95,7 +96,7 @@ def image_error(output_dict,firmware_data,error_folder):
         image_data = firmware_data[image_start:image_end]
         mask = 0b00000010 # create a mask with a 1 bit at position 7
         corrupted_data = bytes([image_data[0] ^ mask] + list(image_data[1:])) # flip the bit using bitwise XOR and create a new byte string
-        file_name_path = error_folder+"/unpack/"+file_name
+        file_name_path = unpack.safe_file_path(error_folder+"/unpack", file_name)
         #write back the corrupted data to image bin file
         with open(file_name_path,'wb') as f:
                 f.write(corrupted_data)

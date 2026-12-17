@@ -1,5 +1,5 @@
 import json 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import binascii
 import operator
 import sys
@@ -41,6 +41,8 @@ def parse_field(data, data_type):
             return data.decode()
         elif data_type == 'timestamp':
             return decode_timestamp(data)
+        elif data_type == 'timestamp_unix_us':
+            return decode_timestamp_unix_us(data)
         elif data_type == 'ASCII':
             data = data.hex()
             bytes_obj = binascii.unhexlify(data)
@@ -81,6 +83,25 @@ def decode_timestamp(data):
     
     resolution_str = f"0x{utc_time_resolution:02x}"
     return dt.strftime("%Y-%m-%d %H:%M:%S:%f") + f" {sign}{utc_offset_str} ({resolution_str})"
+
+def decode_timestamp_unix_us(data):
+    """
+    This function is used to decode a Unix microsecond timestamp. The timestamp is formatted as an 8-byte little-endian
+    unsigned count of microseconds since the Unix epoch (1970-01-01T00:00:00Z) and is decoded into an ISO 8601 UTC string.
+        Parameters:
+            data: Extracted firmware data for the timestamp field
+    """
+    if len(data) != 8:
+        raise ValueError("Unix microsecond timestamp must be exactly 8 bytes")
+
+    microseconds = int.from_bytes(data, 'little')
+    try:
+        dt = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=microseconds)
+    except OverflowError:
+        raise ValueError(f"Unix microsecond timestamp {microseconds} is out of range") from None
+
+    # 7 fractional digits (100 ns ticks), e.g. 2026-09-30T08:52:22.8146770Z, to match CPER tooling output
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond * 10:07d}Z"
 
 def process(firmware_data, output_dict, field_name, data_length, data_type, offset):
     """
@@ -273,6 +294,44 @@ def search(firmware_data, input_json_data, output_dict, offset):
                 info = output_dict
     return offset
 
+def safe_file_path(folder, file_name):
+    """
+    This function returns the path of a component image file inside the folder. The file name is built from untrusted
+    bundle fields (ComponentIdentifier, ComponentVersionString), so it must not be able to escape the folder or name a
+    Windows device.
+        Parameters:
+            folder: folder in which the file must be located
+            file_name: file name derived from the bundle fields
+    """
+    # Keep only the last path component, treating both '/' and '\' as separators on every platform
+    safe_name = os.path.basename(file_name.replace("\\", "/"))
+    if safe_name in ("", ".", ".."):
+        raise ValueError(f"Invalid component image file name: {file_name!r}")
+    # Reject Windows device names such as CON, NUL, COM1 or LPT1, also with an extension or stream ("COM1.bin",
+    # "NUL:x"): Windows may write to the device or create an undeletable file. Done before resolve(), which opens it.
+    base_name = safe_name.split(".")[0].split(":")[0].rstrip(" ").upper()
+    is_port = len(base_name) == 4 and base_name[:3] in ("COM", "LPT") and base_name[3].isdigit()
+    if is_port or base_name in ("CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"):
+        raise ValueError(f"Component image file name {file_name!r} is a reserved Windows device name")
+    # Defense in depth: the resolved path must still be directly inside the folder (catches drive/absolute paths)
+    folder = Path(folder).resolve()
+    file_path = (folder / safe_name).resolve()
+    if file_path.parent != folder:
+        raise ValueError(f"Component image file name {file_name!r} resolves outside of {folder}")
+    return file_path
+
+def exit_if_empty(file_path, description, hint):
+    """
+    This function stops the tool with a clear error message if the file is empty (0 KB), instead of failing later with an
+    unclear error or packing a broken bundle.
+        Parameters:
+            file_path: path of the file to check
+            description: name of the file for the error message, e.g. "firmware package file"
+            hint: what the user can do about it
+    """
+    if os.path.isfile(file_path) and os.path.getsize(file_path) == 0:
+        sys.exit(f"Error: The {description} {os.path.abspath(file_path)} is empty (0 KB). {hint}")
+
 def image_extraction(firmware_data,image_json,folder, dump_header):
     """
     This function extracts the images from the firmware package and creates bin files using identifier and version as the file name
@@ -294,8 +353,8 @@ def image_extraction(firmware_data,image_json,folder, dump_header):
         image_end = image_start+image_json['ComponentImageInformation'][i]['ComponentSize']
         image_data = firmware_data[image_start:image_end]
         payload_data+=image_data
-        file_name_path = folder/file_name
         if not dump_header:
+            file_name_path = safe_file_path(folder, file_name)
             with open(file_name_path,'wb') as f:
                 f.write(image_data)
     #extracting the sign key and creating a bin file for it
@@ -309,6 +368,8 @@ def image_extraction(firmware_data,image_json,folder, dump_header):
     return payload_data
         
 def main(file_path,output,spec_path, dump_header):
+    # checked before any output folder is created or backed up
+    exit_if_empty(file_path, "firmware package file", "Provide a valid PLDM firmware package.")
     file = Path(file_path)
     #name of main folder
     output_folder = (file.parent)
